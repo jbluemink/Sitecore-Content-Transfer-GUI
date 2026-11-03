@@ -13,6 +13,13 @@ namespace SitecoreContentTransfer.Services;
 
 public class ContentTransferApiClient
 {
+    private static readonly TimeSpan PollTransferStatusInterval = TimeSpan.FromSeconds(10);
+    private const int PollTransferStatusMaxAttempts = 180;
+    private static readonly TimeSpan PollBlobStateInterval = TimeSpan.FromSeconds(5);
+    private const int PollBlobStateMaxAttempts = 360;
+    private static readonly TimeSpan PollItemTransferInterval = TimeSpan.FromSeconds(5);
+    private const int PollItemTransferMaxAttempts = 36000;
+
     private readonly HttpClient _httpClient;
     private readonly TokenService _tokenService;
 
@@ -21,7 +28,7 @@ public class ContentTransferApiClient
         _tokenService = tokenService;
         _httpClient = new HttpClient
         {
-            Timeout = TimeSpan.FromMinutes(10) // Content transfer can take a while
+            Timeout = TimeSpan.FromMinutes(30)
         };
     }
 
@@ -286,8 +293,8 @@ public class ContentTransferApiClient
         CancellationToken cancellationToken)
     {
         var statusEndpoint = $"{hostname?.TrimEnd('/')}/sitecore/api/content/transfer/v1/transfers/{transferId}/status";
-        var maxAttempts = 60; // Poll for up to 10 minutes (60 * 10 seconds)
-        var pollInterval = TimeSpan.FromSeconds(10);
+        var maxAttempts = PollTransferStatusMaxAttempts;
+        var pollInterval = PollTransferStatusInterval;
 
         if (enableDebugLogging)
         {
@@ -451,9 +458,9 @@ public class ContentTransferApiClient
     {
         var endpoint = $"{targetHostname?.TrimEnd('/')}/sitecore/shell/api/v3/ItemsTransfer/sources/blobs/{Uri.EscapeDataString(blobName)}";
 
-        for (var attempt = 1; attempt <= 120; attempt++)
+        for (var attempt = 1; attempt <= PollBlobStateMaxAttempts; attempt++)
         {
-            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            await Task.Delay(PollBlobStateInterval, cancellationToken);
 
             var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", targetToken);
@@ -523,9 +530,9 @@ public class ContentTransferApiClient
     {
         var endpoint = $"{targetHostname?.TrimEnd('/')}/sitecore/shell/api/v3/ItemsTransfer/transfers?page=1&pageSize=50";
 
-        for (var attempt = 1; attempt <= 120; attempt++)
+        for (var attempt = 1; attempt <= PollItemTransferMaxAttempts; attempt++)
         {
-            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            await Task.Delay(PollItemTransferInterval, cancellationToken);
 
             var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", targetToken);
@@ -550,6 +557,11 @@ public class ContentTransferApiClient
             }
 
             progress?.Report($"Destination item transfer state: {transfer.TransferState}");
+
+            if (enableDebugLogging && string.Equals(transfer.TransferState, "Unknown", StringComparison.OrdinalIgnoreCase))
+            {
+                progress?.Report($"[DEBUG] Item transfer poll body (attempt {attempt}/{PollItemTransferMaxAttempts}): {SafeSnippet(body)}");
+            }
 
             if (string.Equals(transfer.TransferState, "Finished", StringComparison.OrdinalIgnoreCase))
             {

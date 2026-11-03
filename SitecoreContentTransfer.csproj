@@ -60,4 +60,14 @@
     <PublishReadyToRun>false</PublishReadyToRun>
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="decompile\**\*.cs" />
+    <None Remove="decompile\**\*" />
+    <Content Remove="decompile\**\*" />
+
+    <None Remove="test-merged-config.xml" />
+    <Content Remove="test-merged-config.xml" />
+    <AdditionalFiles Remove="test-merged-config.xml" />
+  </ItemGroup>
 </Project>
