@@ -22,8 +22,8 @@ public partial class App : Application
         var transferApiClient = new ContentTransferApiClient(tokenService);
 
         // Initialize ViewModels
-        var sourceConnectionViewModel = new ConnectionViewModel(connectionValidator);
-        var targetConnectionViewModel = new ConnectionViewModel(connectionValidator);
+        var sourceConnectionViewModel = new ConnectionViewModel(connectionValidator, "source");
+        var targetConnectionViewModel = new ConnectionViewModel(connectionValidator, "target");
 
         var mainViewModel = new MainViewModel(
             configService,

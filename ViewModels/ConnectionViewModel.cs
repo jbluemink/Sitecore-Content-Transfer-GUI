@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -53,9 +54,44 @@ public partial class ConnectionViewModel : ObservableObject
     [ObservableProperty]
     private bool _isTesting = false;
 
-    public ConnectionViewModel(ConnectionValidator connectionValidator)
+    // --- Interactive (browser) login ---
+
+    private readonly string _interactiveLoginKey;
+    private CancellationTokenSource? _signInCts;
+    private bool _isApplyingEnvironment;
+
+    [ObservableProperty]
+    private bool _isSigningIn = false;
+
+    [ObservableProperty]
+    private bool _isSignedIn = false;
+
+    [ObservableProperty]
+    private string _interactiveUserCode = string.Empty;
+
+    [ObservableProperty]
+    private string _interactiveVerificationUri = string.Empty;
+
+    [ObservableProperty]
+    private string _interactiveStatus = string.Empty;
+
+    [ObservableProperty]
+    private bool _isLoadingEnvironments = false;
+
+    [ObservableProperty]
+    private List<CloudEnvironmentInfo> _availableEnvironments = [];
+
+    [ObservableProperty]
+    private CloudEnvironmentInfo? _selectedEnvironment;
+
+    /// <param name="interactiveLoginKey">
+    /// Endpoint name under which this panel's browser-login tokens are stored (e.g. "source" / "target"),
+    /// so each panel can be signed in to a different organization.
+    /// </param>
+    public ConnectionViewModel(ConnectionValidator connectionValidator, string interactiveLoginKey = "default")
     {
         _connectionValidator = connectionValidator;
+        _interactiveLoginKey = interactiveLoginKey;
     }
 
     public bool HasUnsavedChanges => _dirtyProperties.Count > 0;
@@ -94,6 +130,10 @@ public partial class ConnectionViewModel : ObservableObject
         {
             LoadEndpointsFromUserJson();
         }
+        else if (value == ConnectionType.Interactive && !_isLoadingFromConfig)
+        {
+            _ = RestoreInteractiveSessionAsync();
+        }
     }
 
     partial void OnClientIdChanged(string value)
@@ -109,6 +149,41 @@ public partial class ConnectionViewModel : ObservableObject
     partial void OnHostnameChanged(string value)
     {
         MarkAsDirty(nameof(Hostname));
+
+        if (ConnectionType == ConnectionType.Interactive && !_isApplyingEnvironment)
+        {
+            SelectEnvironmentMatchingHostname();
+        }
+    }
+
+    partial void OnSelectedEnvironmentChanged(CloudEnvironmentInfo? value)
+    {
+        if (value == null || ConnectionType != ConnectionType.Interactive || HostsEqual(value.Host, Hostname))
+        {
+            return;
+        }
+
+        try
+        {
+            _isApplyingEnvironment = true;
+            Hostname = value.Host;
+            IsConnectionValid = false;
+            ConnectionStatus = string.Empty;
+        }
+        finally
+        {
+            _isApplyingEnvironment = false;
+        }
+
+        try
+        {
+            // Keep the stored login in sync, so the file is also usable as a CLI user.json.
+            InteractiveLoginStore.UpdateHost(_interactiveLoginKey, value.Host);
+        }
+        catch
+        {
+            // Non-critical.
+        }
     }
 
     partial void OnUserJsonPathChanged(string value)
@@ -250,6 +325,239 @@ public partial class ConnectionViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task SignInInteractiveAsync()
+    {
+        _signInCts?.Cancel();
+        _signInCts = new CancellationTokenSource();
+        var cancellationToken = _signInCts.Token;
+
+        IsSigningIn = true;
+        IsConnectionValid = false;
+        ConnectionStatus = string.Empty;
+        InteractiveUserCode = string.Empty;
+        InteractiveVerificationUri = string.Empty;
+        InteractiveStatus = "Requesting a sign-in code...";
+
+        try
+        {
+            var authority = string.IsNullOrWhiteSpace(Authority) ? DeviceCodeLogin.DefaultAuthority : Authority;
+            var audience = string.IsNullOrWhiteSpace(Audience) ? DeviceCodeLogin.DefaultAudience : Audience;
+
+            var deviceAuth = await DeviceCodeLogin.RequestDeviceCodeAsync(authority, audience: audience, cancellationToken: cancellationToken);
+
+            InteractiveUserCode = deviceAuth.UserCode;
+            InteractiveVerificationUri = string.IsNullOrWhiteSpace(deviceAuth.VerificationUriComplete)
+                ? deviceAuth.VerificationUri
+                : deviceAuth.VerificationUriComplete;
+
+            InteractiveStatus = DeviceCodeLogin.TryOpenBrowser(InteractiveVerificationUri)
+                ? "Complete the sign-in in your browser: pick your organization and confirm the code below matches."
+                : "Open the URL below in your browser, sign in and confirm the code.";
+
+            var token = await DeviceCodeLogin.PollForTokenAsync(deviceAuth, authority, cancellationToken: cancellationToken);
+
+            var envConfig = new EnvironmentConfiguration
+            {
+                Host = string.Empty,
+                Authority = authority,
+                Audience = audience,
+                ClientId = DeviceCodeLogin.DefaultClientId,
+                AccessToken = token.AccessToken,
+                RefreshToken = token.RefreshToken ?? string.Empty,
+                ExpiresIn = token.ExpiresIn,
+                LastUpdated = DateTime.UtcNow,
+                AllowWrite = true
+            };
+
+            // If the browser login was scoped to a specific environment, the token carries a tenant claim.
+            if (!string.IsNullOrWhiteSpace(JwtTokenHelper.GetTenantNameFromJwt(token.AccessToken)))
+            {
+                envConfig.Host = JwtTokenHelper.GetInstanceUrlFromJwt(token.AccessToken).TrimEnd('/');
+            }
+
+            InteractiveLoginStore.Save(_interactiveLoginKey, envConfig);
+
+            InteractiveUserCode = string.Empty;
+            InteractiveVerificationUri = string.Empty;
+            IsSignedIn = true;
+            UpdateSignedInStatus(envConfig);
+
+            if (!string.IsNullOrWhiteSpace(envConfig.Host) && string.IsNullOrWhiteSpace(Hostname))
+            {
+                Hostname = envConfig.Host;
+            }
+
+            await LoadEnvironmentsAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            InteractiveStatus = "Sign-in cancelled.";
+            InteractiveUserCode = string.Empty;
+            InteractiveVerificationUri = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            InteractiveStatus = $"Sign-in failed: {ex.Message}";
+            InteractiveUserCode = string.Empty;
+            InteractiveVerificationUri = string.Empty;
+        }
+        finally
+        {
+            IsSigningIn = false;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelSignIn()
+    {
+        _signInCts?.Cancel();
+    }
+
+    [RelayCommand]
+    private void OpenVerificationUri()
+    {
+        DeviceCodeLogin.TryOpenBrowser(InteractiveVerificationUri);
+    }
+
+    [RelayCommand]
+    private void SignOut()
+    {
+        _signInCts?.Cancel();
+        try
+        {
+            InteractiveLoginStore.Remove(_interactiveLoginKey);
+        }
+        catch (Exception ex)
+        {
+            InteractiveStatus = $"Sign-out failed: {ex.Message}";
+            return;
+        }
+
+        IsSignedIn = false;
+        IsConnectionValid = false;
+        ConnectionStatus = string.Empty;
+        AvailableEnvironments = [];
+        SelectedEnvironment = null;
+        InteractiveStatus = "Signed out.";
+    }
+
+    [RelayCommand]
+    private Task RefreshEnvironmentsAsync() => LoadEnvironmentsAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Restores the signed-in state from the token store (after app start, loading a preset or
+    /// switching connection type) and reloads the environment list.
+    /// </summary>
+    private async Task RestoreInteractiveSessionAsync()
+    {
+        if (IsSigningIn)
+        {
+            return;
+        }
+
+        EnvironmentConfiguration? stored;
+        try
+        {
+            stored = InteractiveLoginStore.Get(_interactiveLoginKey);
+        }
+        catch (Exception ex)
+        {
+            InteractiveStatus = $"Could not read stored login: {ex.Message}";
+            IsSignedIn = false;
+            return;
+        }
+
+        if (stored == null || string.IsNullOrWhiteSpace(stored.AccessToken))
+        {
+            IsSignedIn = false;
+            AvailableEnvironments = [];
+            InteractiveStatus = "Not signed in.";
+            return;
+        }
+
+        IsSignedIn = true;
+        UpdateSignedInStatus(stored);
+
+        if (string.IsNullOrWhiteSpace(Hostname) && !string.IsNullOrWhiteSpace(stored.Host))
+        {
+            Hostname = stored.Host;
+        }
+
+        await LoadEnvironmentsAsync(CancellationToken.None);
+    }
+
+    private async Task LoadEnvironmentsAsync(CancellationToken cancellationToken)
+    {
+        if (IsLoadingEnvironments)
+        {
+            return;
+        }
+
+        IsLoadingEnvironments = true;
+        try
+        {
+            // Refreshes the access token first when it is (about to be) expired.
+            var accessToken = await InteractiveLoginStore.GetValidAccessTokenAsync(_interactiveLoginKey, cancellationToken);
+            var stored = InteractiveLoginStore.Get(_interactiveLoginKey);
+            if (stored != null)
+            {
+                UpdateSignedInStatus(stored);
+            }
+
+            var environments = await CloudEnvironmentDiscovery.ListEnvironmentsAsync(accessToken, cancellationToken: cancellationToken);
+            AvailableEnvironments = environments;
+
+            if (environments.Count == 0)
+            {
+                InteractiveStatus += " No environments found; enter the hostname manually.";
+            }
+            else if (environments.Count == 1 && string.IsNullOrWhiteSpace(Hostname))
+            {
+                SelectedEnvironment = environments[0];
+            }
+            else
+            {
+                SelectEnvironmentMatchingHostname();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Ignore.
+        }
+        catch (Exception ex)
+        {
+            AvailableEnvironments = [];
+            InteractiveStatus = $"Could not retrieve environments: {ex.Message} You can still enter the hostname manually.";
+        }
+        finally
+        {
+            IsLoadingEnvironments = false;
+        }
+    }
+
+    private void SelectEnvironmentMatchingHostname()
+    {
+        var match = AvailableEnvironments.FirstOrDefault(e => HostsEqual(e.Host, Hostname));
+        if (!ReferenceEquals(match, SelectedEnvironment))
+        {
+            SelectedEnvironment = match;
+        }
+    }
+
+    private void UpdateSignedInStatus(EnvironmentConfiguration config)
+    {
+        var expiresAt = InteractiveLoginStore.GetExpiresAtUtc(config);
+        var canRefresh = !string.IsNullOrWhiteSpace(config.RefreshToken);
+        InteractiveStatus = expiresAt.HasValue
+            ? $"Signed in. Access token valid until {expiresAt.Value.ToLocalTime():g}{(canRefresh ? " (auto-refresh enabled)" : string.Empty)}."
+            : "Signed in.";
+    }
+
+    private static bool HostsEqual(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) &&
+        string.Equals(a.Trim().TrimEnd('/'), b.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+
+    [RelayCommand]
     private async Task BrowseUserJsonAsync()
     {
         try
@@ -286,6 +594,7 @@ public partial class ConnectionViewModel : ObservableObject
             Hostname = Hostname,
             UserJsonPath = UserJsonPath,
             SelectedEndpoint = SelectedEndpoint,
+            InteractiveLoginKey = _interactiveLoginKey,
             Authority = Authority,
             Audience = Audience
         };
@@ -349,6 +658,11 @@ public partial class ConnectionViewModel : ObservableObject
         finally
         {
             _isLoadingFromConfig = false;
+        }
+
+        if (ConnectionType == ConnectionType.Interactive)
+        {
+            _ = RestoreInteractiveSessionAsync();
         }
     }
 }

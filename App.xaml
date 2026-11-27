@@ -14,6 +14,7 @@
             <converters:ConnectionTypeToVisibilityConverter x:Key="ConnectionTypeToVisibilityConverter"/>
             <converters:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter"/>
             <converters:InverseBoolConverter x:Key="InverseBoolConverter"/>
+            <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibilityConverter"/>
             <converters:StringToVisibilityConverter x:Key="StringToVisibilityConverter"/>
             <converters:BoolToColorConverter x:Key="BoolToColorConverter"/>
             <converters:HasItemsConverter x:Key="HasItemsConverter"/>

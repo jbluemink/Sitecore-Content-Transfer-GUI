@@ -164,6 +164,19 @@ public class ConnectionValidator
         var hostname = config.Hostname;
         if (string.IsNullOrWhiteSpace(hostname))
         {
+            // An organization-level (interactive) login has no tenant claim, so the instance URL
+            // cannot be derived from the token; never fall back to a broken "https://xmc-.sitecorecloud.io".
+            if (string.IsNullOrWhiteSpace(JwtTokenHelper.GetTenantNameFromJwt(accessToken)))
+            {
+                return (accessToken, null, new ConnectionValidationResult
+                {
+                    IsValid = false,
+                    ErrorMessage = config.Type == ConnectionType.Interactive
+                        ? "Select an environment (or enter the hostname manually)."
+                        : "Could not determine hostname. Please enter hostname manually."
+                });
+            }
+
             hostname = JwtTokenHelper.GetInstanceUrlFromJwt(accessToken);
         }
 

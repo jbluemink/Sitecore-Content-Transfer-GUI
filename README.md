@@ -12,7 +12,13 @@ See [Using the Sitecore Content Transfer API Locally with Docker](https://stockp
 
 This is a development tool. Please note that API keys/client secrets are currently stored in plain text in the local app configuration.
 
-For safer usage, it is recommended to use `.sitecore/user.json` from the Sitecore CLI. This uses access tokens that are typically valid for only a few hours.
+For safer usage, it is recommended to use `.sitecore/user.json` from the Sitecore CLI, or the **Interactive login (browser)** connection type. Both use access tokens that are typically valid for only a few hours.
+
+## Connection types
+
+- **Client Credentials** – client ID/secret from the SitecoreAI Deploy portal.
+- **CLI user.json** – reuse the login of the Sitecore CLI (`dotnet sitecore cloud login`).
+- **Interactive login (browser)** – sign in with your Sitecore Cloud Portal account (OAuth device code flow, same as the Sitecore CLI). A browser opens, you confirm the code shown in the app, and then pick an environment from the list retrieved via the XM Cloud Deploy API. Source and destination are signed in separately, so you can transfer between organizations. Tokens are refreshed automatically and stored in `%AppData%\SitecoreContentTransfer\interactive-user.json` (Sitecore CLI user.json format).
 
 See also: https://github.com/jbluemink/SitecoreCommander
 

@@ -23,6 +23,7 @@
             <RadioButtons SelectedIndex="{x:Bind ViewModel.ConnectionType, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
                 <RadioButton Content="Client Credentials" Tag="0"/>
                 <RadioButton Content="CLI user.json" Tag="1"/>
+                <RadioButton Content="Interactive login (browser)" Tag="2"/>
             </RadioButtons>
         </StackPanel>
 
@@ -58,6 +59,63 @@
                       PlaceholderText="Select endpoint"
                       HorizontalAlignment="Stretch"
                       IsEnabled="{x:Bind ViewModel.AvailableEndpoints.Count, Mode=OneWay, Converter={StaticResource HasItemsConverter}}"/>
+        </StackPanel>
+
+        <!-- Interactive (browser) login Section -->
+        <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ConnectionType, Mode=OneWay, Converter={StaticResource ConnectionTypeToVisibilityConverter}, ConverterParameter=Interactive}">
+            <TextBlock Text="Sign in with your Sitecore Cloud Portal account, then pick an environment."
+                       TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Sign in with browser"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Command="{x:Bind ViewModel.SignInInteractiveCommand}"
+                        Visibility="{x:Bind ViewModel.IsSigningIn, Mode=OneWay, Converter={StaticResource InverseBoolToVisibilityConverter}}"/>
+                <Button Content="Cancel"
+                        Command="{x:Bind ViewModel.CancelSignInCommand}"
+                        Visibility="{x:Bind ViewModel.IsSigningIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                <ProgressRing IsActive="{x:Bind ViewModel.IsSigningIn, Mode=OneWay}"
+                              Width="24" Height="24"
+                              Visibility="{x:Bind ViewModel.IsSigningIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                <Button Content="Sign out"
+                        Command="{x:Bind ViewModel.SignOutCommand}"
+                        Visibility="{x:Bind ViewModel.IsSignedIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"/>
+            </StackPanel>
+
+            <!-- Device code shown while waiting for the browser sign-in -->
+            <StackPanel Spacing="4" Visibility="{x:Bind ViewModel.InteractiveUserCode, Mode=OneWay, Converter={StaticResource StringToVisibilityConverter}}">
+                <TextBlock Text="Verification code" FontWeight="SemiBold"/>
+                <TextBlock Text="{x:Bind ViewModel.InteractiveUserCode, Mode=OneWay}"
+                           Style="{StaticResource SubtitleTextBlockStyle}"
+                           IsTextSelectionEnabled="True"/>
+                <HyperlinkButton Content="{x:Bind ViewModel.InteractiveVerificationUri, Mode=OneWay}"
+                                 Command="{x:Bind ViewModel.OpenVerificationUriCommand}"
+                                 Padding="0"/>
+            </StackPanel>
+
+            <TextBlock Text="{x:Bind ViewModel.InteractiveStatus, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Visibility="{x:Bind ViewModel.InteractiveStatus, Mode=OneWay, Converter={StaticResource StringToVisibilityConverter}}"/>
+
+            <Grid ColumnSpacing="8" Visibility="{x:Bind ViewModel.IsSignedIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ComboBox Grid.Column="0"
+                          Header="Environment"
+                          ItemsSource="{x:Bind ViewModel.AvailableEnvironments, Mode=OneWay}"
+                          SelectedItem="{x:Bind ViewModel.SelectedEnvironment, Mode=TwoWay}"
+                          PlaceholderText="Select environment"
+                          HorizontalAlignment="Stretch"
+                          IsEnabled="{x:Bind ViewModel.AvailableEnvironments.Count, Mode=OneWay, Converter={StaticResource HasItemsConverter}}"/>
+                <Button Grid.Column="1"
+                        Content="Refresh"
+                        VerticalAlignment="Bottom"
+                        Command="{x:Bind ViewModel.RefreshEnvironmentsCommand}"
+                        IsEnabled="{x:Bind ViewModel.IsLoadingEnvironments, Mode=OneWay, Converter={StaticResource InverseBoolConverter}}"/>
+            </Grid>
         </StackPanel>
 
         <!-- Hostname (common) -->

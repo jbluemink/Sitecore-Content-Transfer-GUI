@@ -99,6 +99,15 @@ public class TokenService
 
             return envConfig.AccessToken;
         }
+        else if (config.Type == ConnectionType.Interactive)
+        {
+            if (string.IsNullOrWhiteSpace(config.InteractiveLoginKey))
+            {
+                throw new InvalidOperationException("Interactive login key is missing for this connection.");
+            }
+
+            return await Login.InteractiveLoginStore.GetValidAccessTokenAsync(config.InteractiveLoginKey, cancellationToken);
+        }
 
         throw new InvalidOperationException($"Unknown connection type: {config.Type}");
     }

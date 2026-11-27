@@ -5,7 +5,8 @@ namespace SitecoreContentTransfer.Models;
 public enum ConnectionType
 {
     ClientCredentials,
-    CliUserJson
+    CliUserJson,
+    Interactive
 }
 
 public class ConnectionConfig
@@ -27,6 +28,13 @@ public class ConnectionConfig
 
     [JsonPropertyName("selectedEndpoint")]
     public string SelectedEndpoint { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Endpoint name in the interactive login store (see Login.InteractiveLoginStore) holding the
+    /// browser-login tokens for this connection, e.g. "source" or "target".
+    /// </summary>
+    [JsonPropertyName("interactiveLoginKey")]
+    public string InteractiveLoginKey { get; set; } = string.Empty;
 
     [JsonPropertyName("authority")]
     public string Authority { get; set; } = "https://auth.sitecorecloud.io";
