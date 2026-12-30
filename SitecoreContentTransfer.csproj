@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
     <!-- Shown in the app header. In a release the workflow replaces it with the version of the git tag. -->
-    <Version>1.0.2</Version>
+    <Version>1.1.0</Version>
   </PropertyGroup>
 
   <!-- "dotnet publish" gives one small exe; the .NET Desktop Runtime has to be installed separately. -->

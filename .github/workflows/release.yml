@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a version tag such as v1.0.3 builds the exe and adds it to the GitHub release of that tag.
+# Pushing a version tag such as v1.1.0 builds the exe and adds it to the GitHub release of that tag.
 on:
   push:
     tags:

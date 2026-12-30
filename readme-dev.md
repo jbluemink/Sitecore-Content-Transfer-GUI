@@ -12,8 +12,8 @@ dotnet test SitecoreContentTransfer.slnx
 Push a version tag:
 
 ```
-git tag v1.0.3
-git push origin v1.0.3
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 The workflow `.github/workflows/release.yml` then runs the tests, builds `SitecoreContentTransfer.exe` with the version number of the tag, and adds it to the GitHub release of that tag. If there is no release yet, the workflow creates one with generated notes, which you can edit afterwards.
