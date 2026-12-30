@@ -1,147 +1,46 @@
 using System;
-using Microsoft.UI;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Data;
-using Microsoft.UI.Xaml.Media;
-using SitecoreContentTransfer.Models;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Data;
 
 namespace SitecoreContentTransfer.Converters;
 
-public class EnumToIntConverter : IValueConverter
+/// <summary>Visible when the value is equal to the converter parameter.</summary>
+public class EqualToVisibilityConverter : IValueConverter
 {
-    public object Convert(object value, Type targetType, object parameter, string language)
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        if (value is Enum enumValue)
-        {
-            return System.Convert.ToInt32(enumValue);
-        }
-        return 0;
+        return Equals(value, parameter) ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        if (value is int intValue && targetType.IsEnum)
-        {
-            return Enum.ToObject(targetType, intValue);
-        }
-        return Enum.ToObject(targetType, 0);
-    }
-}
-
-public class ConnectionTypeToVisibilityConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language)
-    {
-        if (value is ConnectionType connectionType && parameter is string paramStr)
-        {
-            if (Enum.TryParse<ConnectionType>(paramStr, out var expectedType))
-            {
-                return connectionType == expectedType ? Visibility.Visible : Visibility.Collapsed;
-            }
-        }
-        return Visibility.Collapsed;
-    }
-
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
-    {
-        throw new NotImplementedException();
-    }
-}
-
-public class BoolToVisibilityConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language)
-    {
-        if (value is bool boolValue)
-        {
-            return boolValue ? Visibility.Visible : Visibility.Collapsed;
-        }
-        return Visibility.Collapsed;
-    }
-
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
-    {
-        throw new NotImplementedException();
+        throw new NotSupportedException();
     }
 }
 
 public class InverseBoolToVisibilityConverter : IValueConverter
 {
-    public object Convert(object value, Type targetType, object parameter, string language)
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        return value is bool boolValue && boolValue ? Visibility.Collapsed : Visibility.Visible;
+        return value is true ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        throw new NotImplementedException();
-    }
-}
-
-public class InverseBoolConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language)
-    {
-        if (value is bool boolValue)
-        {
-            return !boolValue;
-        }
-        return true;
-    }
-
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
-    {
-        if (value is bool boolValue)
-        {
-            return !boolValue;
-        }
-        return false;
+        throw new NotSupportedException();
     }
 }
 
 public class StringToVisibilityConverter : IValueConverter
 {
-    public object Convert(object value, Type targetType, object parameter, string language)
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         return !string.IsNullOrWhiteSpace(value as string) ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        throw new NotImplementedException();
-    }
-}
-
-public class BoolToColorConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language)
-    {
-        if (value is bool boolValue)
-        {
-            return new SolidColorBrush(boolValue ? Colors.Green : Colors.Red);
-        }
-        return new SolidColorBrush(Colors.Gray);
-    }
-
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
-    {
-        throw new NotImplementedException();
-    }
-}
-
-public class HasItemsConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language)
-    {
-        if (value is int count)
-        {
-            return count > 0;
-        }
-        return false;
-    }
-
-    public object ConvertBack(object value, Type targetType, object parameter, string language)
-    {
-        throw new NotImplementedException();
+        throw new NotSupportedException();
     }
 }

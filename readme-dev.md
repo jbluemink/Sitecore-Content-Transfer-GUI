@@ -1,17 +1,31 @@
-Create a release (unpackaged, self-contained: no .NET or Windows App Runtime install needed):
+# Development
 
-1. Bump the version in both `SitecoreContentTransfer.csproj` (`<Version>`) and `Package.appxmanifest` (`Identity Version`).
-2. Publish:
+You need Windows and the .NET 10 SDK.
 
 ```
-dotnet publish .\SitecoreContentTransfer.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:DebugSymbols=false -p:DebugType=None -p:PublishDir=bin/release-win-x64/
+dotnet run --project SitecoreContentTransfer.csproj
+dotnet test SitecoreContentTransfer.slnx
 ```
 
-3. Zip the folder `.\bin\release-win-x64` as `Sitecore-Content-Transfer-GUI-win-x64.zip`.
+## Create a release
 
-Notes:
-- `WindowsPackageType=None` is required. Without it the exe is built as a packaged (MSIX) app
-  (`resources.pri` instead of `SitecoreContentTransfer.pri`) and crashes silently on start with
-  REGDB_E_CLASSNOTREG when run from a folder.
-- `Assets\App Icon.ico` has a file date in the year 2185, which cannot be stored in a zip.
-  Fix once with: `(Get-Item "Assets\App Icon.ico").LastWriteTime = Get-Date`
+Push a version tag:
+
+```
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+The workflow `.github/workflows/release.yml` then runs the tests, builds `SitecoreContentTransfer.exe` with the version number of the tag, and adds it to the GitHub release of that tag. If there is no release yet, the workflow creates one with generated notes, which you can edit afterwards.
+
+You can also create the release on the GitHub website and let GitHub create the tag. The workflow then adds the exe to that release after a few minutes.
+
+You do not have to change `<Version>` in `SitecoreContentTransfer.csproj` for a release; that number is only used for local builds.
+
+## Build the release exe locally
+
+```
+dotnet publish SitecoreContentTransfer.csproj -c Release
+```
+
+The result is one file: `bin\Release\net10.0-windows\win-x64\publish\SitecoreContentTransfer.exe`. It needs the .NET 10 Desktop Runtime.

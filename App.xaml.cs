@@ -1,4 +1,5 @@
-﻿using Microsoft.UI.Xaml;
+using System.Threading.Tasks;
+using System.Windows;
 using SitecoreContentTransfer.Services;
 using SitecoreContentTransfer.ViewModels;
 
@@ -6,15 +7,10 @@ namespace SitecoreContentTransfer;
 
 public partial class App : Application
 {
-    public static Window? MainWindow { get; private set; }
-
-    public App()
+    protected override async void OnStartup(StartupEventArgs e)
     {
-        // InitializeComponent(); // Remove this line if App.xaml doesn't exist or isn't needed
-    }
+        base.OnStartup(e);
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
-    {
         // Initialize services
         var tokenService = new TokenService();
         var connectionValidator = new ConnectionValidator(tokenService);
@@ -29,10 +25,26 @@ public partial class App : Application
             configService,
             transferApiClient,
             sourceConnectionViewModel,
-            targetConnectionViewModel);
+            targetConnectionViewModel,
+            ConfirmAsync);
 
-        // Create and activate main window
-        MainWindow = new MainWindow(mainViewModel);
-        MainWindow.Activate();
+        MainWindow = new MainWindow { DataContext = mainViewModel };
+        MainWindow.Show();
+
+        await mainViewModel.InitializeAsync();
+    }
+
+    private Task<bool> ConfirmAsync(string title, string message)
+    {
+        // "No" is the default button, so just pressing Enter never deletes anything.
+        var answer = MessageBox.Show(
+            MainWindow!,
+            message,
+            title,
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        return Task.FromResult(answer == MessageBoxResult.Yes);
     }
 }

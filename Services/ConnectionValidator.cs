@@ -16,10 +16,11 @@ public class ConnectionValidator
     private readonly TokenService _tokenService;
     private readonly HttpClient _httpClient;
 
-    public ConnectionValidator(TokenService tokenService)
+    /// <param name="httpClient">Replaces the default client in tests.</param>
+    public ConnectionValidator(TokenService tokenService, HttpClient? httpClient = null)
     {
         _tokenService = tokenService;
-        _httpClient = new HttpClient();
+        _httpClient = httpClient ?? new HttpClient();
     }
 
     public async Task<ConnectionValidationResult> ValidateConnectionAsync(

@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Win32;
 using SitecoreContentTransfer.Models;
 using SitecoreContentTransfer.Services;
 using SitecoreContentTransfer.Login;
@@ -15,8 +16,8 @@ namespace SitecoreContentTransfer.ViewModels;
 public partial class ConnectionViewModel : ObservableObject
 {
     private readonly ConnectionValidator _connectionValidator;
-    private readonly HashSet<string> _dirtyProperties = [];
     private bool _isLoadingFromConfig = false;
+    private int _settingsVersion;
 
     [ObservableProperty]
     private ConnectionType _connectionType = ConnectionType.ClientCredentials;
@@ -94,43 +95,31 @@ public partial class ConnectionViewModel : ObservableObject
         _interactiveLoginKey = interactiveLoginKey;
     }
 
-    public bool HasUnsavedChanges => _dirtyProperties.Count > 0;
-
-    public string StatusMessage => HasUnsavedChanges ? "* Unsaved changes" : string.Empty;
-
-    public void MarkAsClean()
+    /// <summary>
+    /// A successful test only counts for the settings it was done with. After any change the connection has
+    /// to be tested again, so that a transfer never starts with an environment that was not checked.
+    /// </summary>
+    private void InvalidateConnection()
     {
-        _dirtyProperties.Clear();
-        OnPropertyChanged(nameof(HasUnsavedChanges));
-        OnPropertyChanged(nameof(StatusMessage));
-    }
-
-    private void MarkAsDirty(string propertyName)
-    {
-        if (_isLoadingFromConfig)
-            return;
-
-        var previousCount = _dirtyProperties.Count;
-        _dirtyProperties.Add(propertyName);
-
-        if (previousCount == 0 && _dirtyProperties.Count > 0)
-        {
-            OnPropertyChanged(nameof(HasUnsavedChanges));
-            OnPropertyChanged(nameof(StatusMessage));
-        }
+        _settingsVersion++;
+        IsConnectionValid = false;
+        ConnectionStatus = string.Empty;
     }
 
     partial void OnConnectionTypeChanged(ConnectionType value)
     {
-        MarkAsDirty(nameof(ConnectionType));
-        ConnectionStatus = string.Empty;
-        IsConnectionValid = false;
+        InvalidateConnection();
+
+        if (_isLoadingFromConfig)
+        {
+            return;
+        }
 
         if (value == ConnectionType.CliUserJson)
         {
             LoadEndpointsFromUserJson();
         }
-        else if (value == ConnectionType.Interactive && !_isLoadingFromConfig)
+        else if (value == ConnectionType.Interactive)
         {
             _ = RestoreInteractiveSessionAsync();
         }
@@ -138,17 +127,17 @@ public partial class ConnectionViewModel : ObservableObject
 
     partial void OnClientIdChanged(string value)
     {
-        MarkAsDirty(nameof(ClientId));
+        InvalidateConnection();
     }
 
     partial void OnClientSecretChanged(string value)
     {
-        MarkAsDirty(nameof(ClientSecret));
+        InvalidateConnection();
     }
 
     partial void OnHostnameChanged(string value)
     {
-        MarkAsDirty(nameof(Hostname));
+        InvalidateConnection();
 
         if (ConnectionType == ConnectionType.Interactive && !_isApplyingEnvironment)
         {
@@ -167,8 +156,6 @@ public partial class ConnectionViewModel : ObservableObject
         {
             _isApplyingEnvironment = true;
             Hostname = value.Host;
-            IsConnectionValid = false;
-            ConnectionStatus = string.Empty;
         }
         finally
         {
@@ -188,8 +175,8 @@ public partial class ConnectionViewModel : ObservableObject
 
     partial void OnUserJsonPathChanged(string value)
     {
-        MarkAsDirty(nameof(UserJsonPath));
-        if (ConnectionType == ConnectionType.CliUserJson)
+        InvalidateConnection();
+        if (ConnectionType == ConnectionType.CliUserJson && !_isLoadingFromConfig)
         {
             LoadEndpointsFromUserJson();
         }
@@ -197,7 +184,7 @@ public partial class ConnectionViewModel : ObservableObject
 
     partial void OnSelectedEndpointChanged(string value)
     {
-        MarkAsDirty(nameof(SelectedEndpoint));
+        InvalidateConnection();
         if (ConnectionType == ConnectionType.CliUserJson)
         {
             UpdateHostnameFromEndpoint();
@@ -206,17 +193,16 @@ public partial class ConnectionViewModel : ObservableObject
 
     partial void OnAuthorityChanged(string value)
     {
-        MarkAsDirty(nameof(Authority));
+        InvalidateConnection();
     }
 
     partial void OnAudienceChanged(string value)
     {
-        MarkAsDirty(nameof(Audience));
+        InvalidateConnection();
     }
 
-
-
-    private void LoadEndpointsFromUserJson()
+    /// <param name="savedEndpoint">Endpoint of a saved configuration that is being loaded, if any.</param>
+    private void LoadEndpointsFromUserJson(string? savedEndpoint = null)
     {
         try
         {
@@ -234,6 +220,13 @@ public partial class ConnectionViewModel : ObservableObject
             {
                 AvailableEndpoints = [.. userJson.Endpoints.Keys];
 
+                if (!string.IsNullOrWhiteSpace(savedEndpoint))
+                {
+                    // Do not fall back to the default endpoint, that can be a different environment.
+                    SelectedEndpoint = AvailableEndpoints.Contains(savedEndpoint) ? savedEndpoint : string.Empty;
+                    return;
+                }
+
                 if (!string.IsNullOrEmpty(userJson.DefaultEndpoint) && AvailableEndpoints.Contains(userJson.DefaultEndpoint))
                 {
                     SelectedEndpoint = userJson.DefaultEndpoint;
@@ -249,8 +242,8 @@ public partial class ConnectionViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ConnectionStatus = $"Error loading user.json: {ex.Message}";
             AvailableEndpoints = [];
+            ConnectionStatus = $"Error loading user.json: {ex.Message}";
         }
     }
 
@@ -288,30 +281,34 @@ public partial class ConnectionViewModel : ObservableObject
         try
         {
             var config = ToConnectionConfig();
+            var testedVersion = _settingsVersion;
 
-            var connectionResult = await _connectionValidator.ValidateConnectionAsync(config);
-            if (!connectionResult.IsValid)
+            var result = await _connectionValidator.ValidateConnectionAsync(config);
+            if (result.IsValid)
             {
-                ConnectionStatus = connectionResult.ErrorMessage ?? "Connection failed.";
+                result = await _connectionValidator.ValidateTransferAccessAsync(config);
+            }
+
+            if (testedVersion != _settingsVersion)
+            {
+                ConnectionStatus = "The settings were changed during the test. Please test the connection again.";
                 return;
             }
 
-            var transferAccessResult = await _connectionValidator.ValidateTransferAccessAsync(config);
-            if (!transferAccessResult.IsValid)
+            if (!result.IsValid)
             {
-                ConnectionStatus = transferAccessResult.ErrorMessage ?? "Transfer API access check failed.";
+                ConnectionStatus = result.ErrorMessage ?? "Connection failed.";
                 return;
+            }
+
+            // Fill in the detected hostname first: changing it resets the connection state.
+            if (!string.IsNullOrWhiteSpace(result.Hostname) && string.IsNullOrWhiteSpace(Hostname))
+            {
+                Hostname = result.Hostname;
             }
 
             IsConnectionValid = true;
             ConnectionStatus = "Connection and transfer API access are valid.";
-
-            if (!string.IsNullOrWhiteSpace(transferAccessResult.Hostname) && string.IsNullOrWhiteSpace(Hostname))
-            {
-                Hostname = transferAccessResult.Hostname;
-            }
-
-            MarkAsClean();
         }
         catch (Exception ex)
         {
@@ -332,8 +329,7 @@ public partial class ConnectionViewModel : ObservableObject
         var cancellationToken = _signInCts.Token;
 
         IsSigningIn = true;
-        IsConnectionValid = false;
-        ConnectionStatus = string.Empty;
+        InvalidateConnection();
         InteractiveUserCode = string.Empty;
         InteractiveVerificationUri = string.Empty;
         InteractiveStatus = "Requesting a sign-in code...";
@@ -376,6 +372,7 @@ public partial class ConnectionViewModel : ObservableObject
             }
 
             InteractiveLoginStore.Save(_interactiveLoginKey, envConfig);
+            InvalidateConnection();
 
             InteractiveUserCode = string.Empty;
             InteractiveVerificationUri = string.Empty;
@@ -434,8 +431,7 @@ public partial class ConnectionViewModel : ObservableObject
         }
 
         IsSignedIn = false;
-        IsConnectionValid = false;
-        ConnectionStatus = string.Empty;
+        InvalidateConnection();
         AvailableEnvironments = [];
         SelectedEnvironment = null;
         InteractiveStatus = "Signed out.";
@@ -558,29 +554,17 @@ public partial class ConnectionViewModel : ObservableObject
         string.Equals(a.Trim().TrimEnd('/'), b.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 
     [RelayCommand]
-    private async Task BrowseUserJsonAsync()
+    private void BrowseUserJson()
     {
-        try
+        var dialog = new OpenFileDialog
         {
-            var picker = new Windows.Storage.Pickers.FileOpenPicker
-            {
-                SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary
-            };
-            picker.FileTypeFilter.Add(".json");
+            Title = "Select the user.json of the Sitecore CLI",
+            Filter = "user.json|user.json|JSON files|*.json"
+        };
 
-            // Get the current window's handle
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-
-            var file = await picker.PickSingleFileAsync();
-            if (file != null)
-            {
-                UserJsonPath = file.Path;
-            }
-        }
-        catch (Exception ex)
+        if (dialog.ShowDialog() == true)
         {
-            ConnectionStatus = $"Error selecting file: {ex.Message}";
+            UserJsonPath = dialog.FileName;
         }
     }
 
@@ -600,6 +584,7 @@ public partial class ConnectionViewModel : ObservableObject
         };
     }
 
+    /// <summary>Takes over all settings of a saved configuration, whatever was filled in before.</summary>
     public void FromConnectionConfig(ConnectionConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -608,51 +593,34 @@ public partial class ConnectionViewModel : ObservableObject
         {
             _isLoadingFromConfig = true;
 
-            if (!_dirtyProperties.Contains(nameof(ConnectionType)))
-            {
-                ConnectionType = config.Type;
-            }
+            ConnectionType = config.Type;
+            ClientId = config.ClientId;
+            ClientSecret = config.ClientSecret;
+            UserJsonPath = config.UserJsonPath;
+            Authority = config.Authority;
+            Audience = config.Audience;
 
-            if (!_dirtyProperties.Contains(nameof(ClientId)))
+            if (ConnectionType == ConnectionType.CliUserJson)
             {
-                ClientId = config.ClientId;
+                LoadEndpointsFromUserJson(config.SelectedEndpoint);
             }
-
-            if (!_dirtyProperties.Contains(nameof(ClientSecret)))
-            {
-                ClientSecret = config.ClientSecret;
-            }
-
-            if (!_dirtyProperties.Contains(nameof(Hostname)))
-            {
-                Hostname = config.Hostname;
-            }
-
-            if (!_dirtyProperties.Contains(nameof(UserJsonPath)))
-            {
-                UserJsonPath = config.UserJsonPath;
-            }
-
-            if (!_dirtyProperties.Contains(nameof(SelectedEndpoint)))
+            else
             {
                 SelectedEndpoint = config.SelectedEndpoint;
             }
 
-            if (!_dirtyProperties.Contains(nameof(Authority)))
+            // After the endpoint, because selecting an endpoint also fills in its hostname.
+            Hostname = config.Hostname;
+            if (ConnectionType == ConnectionType.CliUserJson && string.IsNullOrWhiteSpace(Hostname))
             {
-                Authority = config.Authority;
+                UpdateHostnameFromEndpoint();
             }
 
-            if (!_dirtyProperties.Contains(nameof(Audience)))
+            if (ConnectionType == ConnectionType.CliUserJson
+                && !string.IsNullOrWhiteSpace(config.SelectedEndpoint)
+                && SelectedEndpoint != config.SelectedEndpoint)
             {
-                Audience = config.Audience;
-            }
-
-            if (ConnectionType == ConnectionType.CliUserJson && 
-                !string.IsNullOrWhiteSpace(UserJsonPath) &&
-                !_dirtyProperties.Contains(nameof(UserJsonPath)))
-            {
-                LoadEndpointsFromUserJson();
+                ConnectionStatus = $"Endpoint '{config.SelectedEndpoint}' was not found in '{UserJsonPath}'. Please select an endpoint.";
             }
         }
         finally

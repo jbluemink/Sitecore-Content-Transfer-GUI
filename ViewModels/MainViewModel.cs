@@ -16,8 +16,10 @@ public partial class MainViewModel : ObservableObject
 {
     private readonly ConfigService _configService;
     private readonly ContentTransferApiClient _transferApiClient;
+    private readonly Func<string, string, Task<bool>> _confirm;
     private bool _isLoadingTransferConfig;
     private bool _isAutoSavingLastUsedConfig;
+    private bool _isAutoSavePending;
     private bool _isInitializationCompleted;
 
     [ObservableProperty]
@@ -63,14 +65,19 @@ public partial class MainViewModel : ObservableObject
 
     public List<string> AvailableDatabases { get; } = ["master", "core"];
 
+    /// <param name="confirm">
+    /// Asks the user a yes/no question (title, message) before something is deleted; true means yes.
+    /// </param>
     public MainViewModel(
         ConfigService configService,
         ContentTransferApiClient transferApiClient,
         ConnectionViewModel sourceConnection,
-        ConnectionViewModel targetConnection)
+        ConnectionViewModel targetConnection,
+        Func<string, string, Task<bool>> confirm)
     {
         _configService = configService;
         _transferApiClient = transferApiClient;
+        _confirm = confirm;
         _sourceConnection = sourceConnection;
         _targetConnection = targetConnection;
 
@@ -229,11 +236,13 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
+        var config = BuildTransferConfig();
+
         // Confirm for destructive merge strategy
-        if (MergeStrategy == MergeStrategy.OverrideExistingTree)
+        if (config.MergeStrategy == MergeStrategy.OverrideExistingTree && !await ConfirmTreeOverrideAsync(config))
         {
-            // In a real app, show a confirmation dialog
-            AppendLog("Warning: Using OverrideExistingTree - this will delete existing items!");
+            AppendLog("Transfer cancelled.");
+            return;
         }
 
         IsTransferring = true;
@@ -244,8 +253,10 @@ public partial class MainViewModel : ObservableObject
         try
         {
             AppendLog("=== Starting Content Transfer ===");
-
-            var config = BuildTransferConfig();
+            if (config.MergeStrategy == MergeStrategy.OverrideExistingTree)
+            {
+                AppendLog("Warning: Using OverrideExistingTree - this will delete existing items!");
+            }
 
             // Save as last used
             await _configService.SaveLastUsedConfigAsync(config);
@@ -271,10 +282,6 @@ public partial class MainViewModel : ObservableObject
                     AppendLog($"Transfer ID: {result.TransferId}");
                 }
                 IsTransferComplete = true;
-
-                // Clear dirty flags after successful transfer
-                SourceConnection.MarkAsClean();
-                TargetConnection.MarkAsClean();
             }
             else
             {
@@ -291,6 +298,22 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    private Task<bool> ConfirmTreeOverrideAsync(TransferConfig config)
+    {
+        // The dialog cannot scroll, so a long list would push its buttons off the screen.
+        const int maxPaths = 10;
+        var paths = config.Items.Take(maxPaths).Select(item => $"    {item.Path}").ToList();
+        if (config.Items.Count > maxPaths)
+        {
+            paths.Add($"    and {config.Items.Count - maxPaths} more");
+        }
+
+        return _confirm(
+            "Override existing tree",
+            $"The following items, and everything below them, will be deleted from the target before the transferred items are written:\n\n{string.Join("\n", paths)}\n\n" +
+            $"Target: {config.Target.Hostname}\nDatabase: {config.Database}\n\nDo you want to continue?");
+    }
+
     [RelayCommand]
     private async Task SavePresetAsync()
     {
@@ -305,10 +328,6 @@ public partial class MainViewModel : ObservableObject
             var config = BuildTransferConfig();
             await _configService.SavePresetAsync(NewPresetName, config);
             AppendLog($"✓ Preset '{NewPresetName}' saved.");
-
-            // Clear dirty flags after successful save
-            SourceConnection.MarkAsClean();
-            TargetConnection.MarkAsClean();
 
             await LoadPresetsAsync();
             NewPresetName = string.Empty;
@@ -433,15 +452,27 @@ public partial class MainViewModel : ObservableObject
 
     private async Task AutoSaveLastUsedConfigAsync()
     {
-        if (_isLoadingTransferConfig || _isAutoSavingLastUsedConfig)
+        if (_isLoadingTransferConfig)
         {
+            return;
+        }
+
+        if (_isAutoSavingLastUsedConfig)
+        {
+            // The running save does not contain this change, so it has to save once more.
+            _isAutoSavePending = true;
             return;
         }
 
         try
         {
             _isAutoSavingLastUsedConfig = true;
-            await _configService.SaveLastUsedConfigAsync(BuildTransferConfig());
+            do
+            {
+                _isAutoSavePending = false;
+                await _configService.SaveLastUsedConfigAsync(BuildTransferConfig());
+            }
+            while (_isAutoSavePending);
         }
         catch (Exception ex)
         {

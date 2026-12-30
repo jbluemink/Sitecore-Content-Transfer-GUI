@@ -1,9 +1,6 @@
 {
   "profiles": {
-    "SitecoreContentTransfer (Package)": {
-      "commandName": "MsixPackage"
-    },
-    "SitecoreContentTransfer (Unpackaged)": {
+    "SitecoreContentTransfer": {
       "commandName": "Project"
     }
   }
