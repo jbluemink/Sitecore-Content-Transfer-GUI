@@ -300,10 +300,17 @@ public partial class MainViewModel : ObservableObject
 
     private Task<bool> ConfirmTreeOverrideAsync(TransferConfig config)
     {
-        var paths = string.Join("\n", config.Items.Select(item => $"    {item.Path}"));
+        // The dialog cannot scroll, so a long list would push its buttons off the screen.
+        const int maxPaths = 10;
+        var paths = config.Items.Take(maxPaths).Select(item => $"    {item.Path}").ToList();
+        if (config.Items.Count > maxPaths)
+        {
+            paths.Add($"    and {config.Items.Count - maxPaths} more");
+        }
+
         return _confirm(
             "Override existing tree",
-            $"The following items, and everything below them, will be deleted from the target before the transferred items are written:\n\n{paths}\n\n" +
+            $"The following items, and everything below them, will be deleted from the target before the transferred items are written:\n\n{string.Join("\n", paths)}\n\n" +
             $"Target: {config.Target.Hostname}\nDatabase: {config.Database}\n\nDo you want to continue?");
     }
 

@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Win32;
 using SitecoreContentTransfer.Models;
 using SitecoreContentTransfer.Services;
 using SitecoreContentTransfer.Login;
@@ -553,29 +554,17 @@ public partial class ConnectionViewModel : ObservableObject
         string.Equals(a.Trim().TrimEnd('/'), b.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 
     [RelayCommand]
-    private async Task BrowseUserJsonAsync()
+    private void BrowseUserJson()
     {
-        try
+        var dialog = new OpenFileDialog
         {
-            var picker = new Windows.Storage.Pickers.FileOpenPicker
-            {
-                SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary
-            };
-            picker.FileTypeFilter.Add(".json");
+            Title = "Select the user.json of the Sitecore CLI",
+            Filter = "user.json|user.json|JSON files|*.json"
+        };
 
-            // Get the current window's handle
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-
-            var file = await picker.PickSingleFileAsync();
-            if (file != null)
-            {
-                UserJsonPath = file.Path;
-            }
-        }
-        catch (Exception ex)
+        if (dialog.ShowDialog() == true)
         {
-            ConnectionStatus = $"Error selecting file: {ex.Message}";
+            UserJsonPath = dialog.FileName;
         }
     }
 

@@ -1,153 +1,159 @@
-<?xml version="1.0" encoding="utf-8"?>
-<UserControl
-    x:Class="SitecoreContentTransfer.Controls.ConnectionPanel"
-    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="using:SitecoreContentTransfer.Controls"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:models="using:SitecoreContentTransfer.Models"
-    mc:Ignorable="d">
+<UserControl x:Class="SitecoreContentTransfer.Controls.ConnectionPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:models="clr-namespace:SitecoreContentTransfer.Models"
+             xmlns:viewmodels="clr-namespace:SitecoreContentTransfer.ViewModels"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance viewmodels:ConnectionViewModel}">
 
-    <StackPanel Spacing="12" Padding="16" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" 
-                BorderThickness="1" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+    <Border Style="{StaticResource CardStyle}">
+        <StackPanel>
 
-        <!-- Title -->
-        <TextBlock Text="{x:Bind Title, Mode=OneWay}" 
-                   Style="{StaticResource SubtitleTextBlockStyle}" 
-                   FontWeight="SemiBold"/>
+            <!-- Title and connection type -->
+            <DockPanel>
+                <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                           Style="{StaticResource CardTitleStyle}"
+                           Margin="0,0,12,0"/>
+                <ComboBox SelectedValue="{Binding ConnectionType}"
+                          SelectedValuePath="Tag"
+                          AutomationProperties.Name="Connection type">
+                    <ComboBoxItem Content="Client credentials" Tag="{x:Static models:ConnectionType.ClientCredentials}"/>
+                    <ComboBoxItem Content="CLI user.json" Tag="{x:Static models:ConnectionType.CliUserJson}"/>
+                    <ComboBoxItem Content="Browser login" Tag="{x:Static models:ConnectionType.Interactive}"/>
+                </ComboBox>
+            </DockPanel>
 
-        <!-- Connection Type -->
-        <StackPanel Spacing="8">
-            <TextBlock Text="Connection Type" FontWeight="SemiBold"/>
-            <RadioButtons SelectedIndex="{x:Bind ViewModel.ConnectionType, Mode=TwoWay, Converter={StaticResource EnumToIntConverter}}">
-                <RadioButton Content="Client Credentials" Tag="0"/>
-                <RadioButton Content="CLI user.json" Tag="1"/>
-                <RadioButton Content="Interactive login (browser)" Tag="2"/>
-            </RadioButtons>
-        </StackPanel>
+            <!-- Client credentials -->
+            <StackPanel Visibility="{Binding ConnectionType, Converter={StaticResource EqualToVisibilityConverter}, ConverterParameter={x:Static models:ConnectionType.ClientCredentials}}">
+                <TextBlock Text="Client ID" Style="{StaticResource FieldLabelStyle}"/>
+                <TextBox Text="{Binding ClientId, UpdateSourceTrigger=PropertyChanged}"
+                         AutomationProperties.Name="Client ID"/>
 
-        <!-- Client Credentials Section -->
-        <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ConnectionType, Mode=OneWay, Converter={StaticResource ConnectionTypeToVisibilityConverter}, ConverterParameter=ClientCredentials}">
-            <TextBox Header="Client ID" 
-                     Text="{x:Bind ViewModel.ClientId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                     PlaceholderText="Enter Client ID"/>
+                <TextBlock Text="Client secret" Style="{StaticResource FieldLabelStyle}"/>
+                <PasswordBox x:Name="ClientSecretBox"
+                             PasswordChanged="OnClientSecretChanged"
+                             AutomationProperties.Name="Client secret"/>
+            </StackPanel>
 
-            <PasswordBox Header="Client Secret" 
-                         Password="{x:Bind ViewModel.ClientSecret, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                         PlaceholderText="Enter Client Secret"/>
-        </StackPanel>
+            <!-- Login of the Sitecore CLI -->
+            <StackPanel Visibility="{Binding ConnectionType, Converter={StaticResource EqualToVisibilityConverter}, ConverterParameter={x:Static models:ConnectionType.CliUserJson}}">
+                <TextBlock Text="Path of user.json" Style="{StaticResource FieldLabelStyle}"/>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBox Text="{Binding UserJsonPath, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="{Binding UserJsonPath}"
+                             AutomationProperties.Name="Path of user.json"/>
+                    <Button Grid.Column="1" Content="Browse…" Margin="8,0,0,0" Command="{Binding BrowseUserJsonCommand}"/>
+                </Grid>
 
-        <!-- CLI user.json Section -->
-        <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ConnectionType, Mode=OneWay, Converter={StaticResource ConnectionTypeToVisibilityConverter}, ConverterParameter=CliUserJson}">
-            <StackPanel>
-                <TextBlock Text="user.json Path" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBox Grid.Column="0" Text="{x:Bind ViewModel.UserJsonPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                             PlaceholderText="Select user.json file"/>
-                    <Button Grid.Column="1" Content="Browse..." Command="{x:Bind ViewModel.BrowseUserJsonCommand}"/>
+                <TextBlock Text="Endpoint" Style="{StaticResource FieldLabelStyle}"/>
+                <Grid>
+                    <!-- Not SelectedItem: that keeps showing the previous endpoint when the new value is not in the list -->
+                    <ComboBox ItemsSource="{Binding AvailableEndpoints}"
+                              SelectedValue="{Binding SelectedEndpoint}"
+                              IsEnabled="{Binding HasItems, RelativeSource={RelativeSource Self}}"
+                              AutomationProperties.Name="Endpoint"/>
+                    <TextBlock Text="Select an endpoint" Tag="{Binding SelectedEndpoint}" Style="{StaticResource PlaceholderStyle}"/>
                 </Grid>
             </StackPanel>
 
-            <ComboBox Header="Endpoint" 
-                      ItemsSource="{x:Bind ViewModel.AvailableEndpoints, Mode=OneWay}"
-                      SelectedItem="{x:Bind ViewModel.SelectedEndpoint, Mode=TwoWay}"
-                      PlaceholderText="Select endpoint"
-                      HorizontalAlignment="Stretch"
-                      IsEnabled="{x:Bind ViewModel.AvailableEndpoints.Count, Mode=OneWay, Converter={StaticResource HasItemsConverter}}"/>
-        </StackPanel>
+            <!-- Login with the browser -->
+            <StackPanel Visibility="{Binding ConnectionType, Converter={StaticResource EqualToVisibilityConverter}, ConverterParameter={x:Static models:ConnectionType.Interactive}}">
+                <TextBlock Text="Sign in with your Sitecore Cloud Portal account, then pick an environment."
+                           Style="{StaticResource HintTextStyle}"
+                           Margin="0,10,0,0"/>
 
-        <!-- Interactive (browser) login Section -->
-        <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ConnectionType, Mode=OneWay, Converter={StaticResource ConnectionTypeToVisibilityConverter}, ConverterParameter=Interactive}">
-            <TextBlock Text="Sign in with your Sitecore Cloud Portal account, then pick an environment."
-                       TextWrapping="Wrap"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <WrapPanel Margin="0,8,0,0">
+                    <Button Content="Sign in with browser"
+                            Margin="0,0,8,0"
+                            Style="{DynamicResource AccentButtonStyle}"
+                            Command="{Binding SignInInteractiveCommand}"
+                            Visibility="{Binding IsSigningIn, Converter={StaticResource InverseBoolToVisibilityConverter}}"/>
+                    <Button Content="Cancel"
+                            Margin="0,0,8,0"
+                            Command="{Binding CancelSignInCommand}"
+                            Visibility="{Binding IsSigningIn, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                    <Button Content="Sign out"
+                            Command="{Binding SignOutCommand}"
+                            Visibility="{Binding IsSignedIn, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                </WrapPanel>
 
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Sign in with browser"
-                        Style="{StaticResource AccentButtonStyle}"
-                        Command="{x:Bind ViewModel.SignInInteractiveCommand}"
-                        Visibility="{x:Bind ViewModel.IsSigningIn, Mode=OneWay, Converter={StaticResource InverseBoolToVisibilityConverter}}"/>
-                <Button Content="Cancel"
-                        Command="{x:Bind ViewModel.CancelSignInCommand}"
-                        Visibility="{x:Bind ViewModel.IsSigningIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"/>
-                <ProgressRing IsActive="{x:Bind ViewModel.IsSigningIn, Mode=OneWay}"
-                              Width="24" Height="24"
-                              Visibility="{x:Bind ViewModel.IsSigningIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"/>
-                <Button Content="Sign out"
-                        Command="{x:Bind ViewModel.SignOutCommand}"
-                        Visibility="{x:Bind ViewModel.IsSignedIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                <ProgressBar IsIndeterminate="True"
+                             Margin="0,10,0,0"
+                             Visibility="{Binding IsSigningIn, Converter={StaticResource BoolToVisibilityConverter}}"/>
+
+                <TextBlock Text="{Binding InteractiveStatus}"
+                           Style="{StaticResource HintTextStyle}"
+                           Margin="0,8,0,0"
+                           Visibility="{Binding InteractiveStatus, Converter={StaticResource StringToVisibilityConverter}}"/>
+
+                <!-- Code to compare with the one in the browser -->
+                <StackPanel Visibility="{Binding InteractiveUserCode, Converter={StaticResource StringToVisibilityConverter}}">
+                    <TextBlock Text="Verification code" Style="{StaticResource FieldLabelStyle}"/>
+                    <TextBox Text="{Binding InteractiveUserCode, Mode=OneWay}"
+                             IsReadOnly="True"
+                             FontSize="18"
+                             FontWeight="SemiBold"
+                             AutomationProperties.Name="Verification code"/>
+                    <TextBlock TextWrapping="Wrap" Margin="0,8,0,0">
+                        <Hyperlink Command="{Binding OpenVerificationUriCommand}"><Run Text="{Binding InteractiveVerificationUri, Mode=OneWay}"/></Hyperlink>
+                    </TextBlock>
+                </StackPanel>
+
+                <StackPanel Visibility="{Binding IsSignedIn, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <TextBlock Text="Environment" Style="{StaticResource FieldLabelStyle}"/>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <ComboBox ItemsSource="{Binding AvailableEnvironments}"
+                                  SelectedItem="{Binding SelectedEnvironment}"
+                                  ToolTip="{Binding SelectedEnvironment}"
+                                  IsEnabled="{Binding HasItems, RelativeSource={RelativeSource Self}}"
+                                  AutomationProperties.Name="Environment"/>
+                        <TextBlock Text="Select an environment" Tag="{Binding SelectedEnvironment}" Style="{StaticResource PlaceholderStyle}"/>
+                        <Button Grid.Column="1" Content="Refresh" Margin="8,0,0,0" Command="{Binding RefreshEnvironmentsCommand}"/>
+                    </Grid>
+                </StackPanel>
             </StackPanel>
 
-            <!-- Device code shown while waiting for the browser sign-in -->
-            <StackPanel Spacing="4" Visibility="{x:Bind ViewModel.InteractiveUserCode, Mode=OneWay, Converter={StaticResource StringToVisibilityConverter}}">
-                <TextBlock Text="Verification code" FontWeight="SemiBold"/>
-                <TextBlock Text="{x:Bind ViewModel.InteractiveUserCode, Mode=OneWay}"
-                           Style="{StaticResource SubtitleTextBlockStyle}"
-                           IsTextSelectionEnabled="True"/>
-                <HyperlinkButton Content="{x:Bind ViewModel.InteractiveVerificationUri, Mode=OneWay}"
-                                 Command="{x:Bind ViewModel.OpenVerificationUriCommand}"
-                                 Padding="0"/>
-            </StackPanel>
-
-            <TextBlock Text="{x:Bind ViewModel.InteractiveStatus, Mode=OneWay}"
-                       TextWrapping="Wrap"
-                       Visibility="{x:Bind ViewModel.InteractiveStatus, Mode=OneWay, Converter={StaticResource StringToVisibilityConverter}}"/>
-
-            <Grid ColumnSpacing="8" Visibility="{x:Bind ViewModel.IsSignedIn, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <ComboBox Grid.Column="0"
-                          Header="Environment"
-                          ItemsSource="{x:Bind ViewModel.AvailableEnvironments, Mode=OneWay}"
-                          SelectedItem="{x:Bind ViewModel.SelectedEnvironment, Mode=TwoWay}"
-                          PlaceholderText="Select environment"
-                          HorizontalAlignment="Stretch"
-                          IsEnabled="{x:Bind ViewModel.AvailableEnvironments.Count, Mode=OneWay, Converter={StaticResource HasItemsConverter}}"/>
-                <Button Grid.Column="1"
-                        Content="Refresh"
-                        VerticalAlignment="Bottom"
-                        Command="{x:Bind ViewModel.RefreshEnvironmentsCommand}"
-                        IsEnabled="{x:Bind ViewModel.IsLoadingEnvironments, Mode=OneWay, Converter={StaticResource InverseBoolConverter}}"/>
-            </Grid>
-        </StackPanel>
-
-        <!-- Hostname (common) -->
-        <TextBox Header="Hostname (auto-detected or manual)" 
-                 Text="{x:Bind ViewModel.Hostname, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                 PlaceholderText="e.g., https://xmc-tenant.sitecorecloud.io"/>
-
-        <!-- Connection Status -->
-        <StackPanel Spacing="4">
-            <Grid ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-
-                <Button Grid.Column="0" 
-                        Content="Test Connection + Transfer Access" 
-                        Command="{x:Bind ViewModel.TestConnectionCommand}"
-                        IsEnabled="{x:Bind ViewModel.IsTesting, Mode=OneWay, Converter={StaticResource InverseBoolConverter}}"
-                        HorizontalAlignment="Left"/>
-
-                <ProgressRing Grid.Column="1" 
-                              IsActive="{x:Bind ViewModel.IsTesting, Mode=OneWay}" 
-                              Width="24" Height="24"
-                              Visibility="{x:Bind ViewModel.IsTesting, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"/>
+            <!-- Hostname, for all connection types -->
+            <TextBlock Text="Hostname" Style="{StaticResource FieldLabelStyle}"/>
+            <Grid ToolTip="Is filled in automatically when possible">
+                <TextBox Text="{Binding Hostname, UpdateSourceTrigger=PropertyChanged}"
+                         AutomationProperties.Name="Hostname"/>
+                <TextBlock Text="https://xmc-tenant.sitecorecloud.io" Tag="{Binding Hostname}" Style="{StaticResource PlaceholderStyle}"/>
             </Grid>
 
-            <TextBlock Text="{x:Bind ViewModel.ConnectionStatus, Mode=OneWay}" 
-                       Foreground="{x:Bind ViewModel.IsConnectionValid, Mode=OneWay, Converter={StaticResource BoolToColorConverter}}"
-                       TextWrapping="Wrap"
-                       Visibility="{x:Bind ViewModel.ConnectionStatus, Mode=OneWay, Converter={StaticResource StringToVisibilityConverter}}"/>
-        </StackPanel>
+            <!-- Connection test -->
+            <Button Content="Test connection"
+                    Margin="0,12,0,0"
+                    Command="{Binding TestConnectionCommand}"
+                    ToolTip="Checks the login and the access to the Content Transfer API"/>
 
-    </StackPanel>
+            <TextBlock TextWrapping="Wrap"
+                       TextTrimming="CharacterEllipsis"
+                       MaxHeight="96"
+                       Margin="0,8,0,0"
+                       ToolTip="{Binding ConnectionStatus}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource HintTextStyle}">
+                        <Setter Property="Text" Value="{Binding ConnectionStatus}"/>
+                        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ConnectionStatus}" Value="">
+                                <Setter Property="Text" Value="Not tested yet"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsTesting}" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsConnectionValid}" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+
+        </StackPanel>
+    </Border>
 </UserControl>

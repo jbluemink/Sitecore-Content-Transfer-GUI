@@ -9,4 +9,7 @@ public class TransferPreset
 
     [JsonPropertyName("config")]
     public TransferConfig Config { get; set; } = new();
+
+    /// <summary>The name shown in the preset list and read by screen readers.</summary>
+    public override string ToString() => Name;
 }
