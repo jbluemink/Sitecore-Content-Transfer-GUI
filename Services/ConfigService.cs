@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using SitecoreContentTransfer.Models;
 
@@ -13,17 +13,19 @@ public class ConfigService
     private readonly string _configFilePath;
     private readonly JsonSerializerOptions _jsonOptions;
 
-    public ConfigService()
+    // Every change reads, modifies and writes the same file, so changes must not overlap: the auto-save
+    // that runs while typing would otherwise undo a preset that is saved at the same moment.
+    private readonly SemaphoreSlim _fileLock = new(1, 1);
+
+    /// <param name="configFolder">Folder of the configuration file; defaults to the user's AppData folder.</param>
+    public ConfigService(string? configFolder = null)
     {
-        var appDataFolder = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var appFolder = Path.Combine(appDataFolder, "SitecoreContentTransfer");
+        configFolder ??= Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "SitecoreContentTransfer");
 
-        if (!Directory.Exists(appFolder))
-        {
-            Directory.CreateDirectory(appFolder);
-        }
-
-        _configFilePath = Path.Combine(appFolder, "transferconfig.json");
+        Directory.CreateDirectory(configFolder);
+        _configFilePath = Path.Combine(configFolder, "transferconfig.json");
 
         _jsonOptions = new JsonSerializerOptions
         {
@@ -33,50 +35,10 @@ public class ConfigService
         };
     }
 
-    public async Task<AppConfig> LoadConfigAsync()
-    {
-        try
-        {
-            if (!File.Exists(_configFilePath))
-            {
-                return new AppConfig();
-            }
-
-            var json = await File.ReadAllTextAsync(_configFilePath);
-            var config = JsonSerializer.Deserialize<AppConfig>(json, _jsonOptions);
-
-            return config ?? new AppConfig();
-        }
-        catch (Exception ex)
-        {
-            // Log error or handle it appropriately
-            System.Diagnostics.Debug.WriteLine($"Failed to load config: {ex.Message}");
-            return new AppConfig();
-        }
-    }
-
-    public async Task SaveConfigAsync(AppConfig config)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-
-        try
-        {
-            var json = JsonSerializer.Serialize(config, _jsonOptions);
-            await File.WriteAllTextAsync(_configFilePath, json);
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException($"Failed to save configuration: {ex.Message}", ex);
-        }
-    }
-
     public async Task SaveLastUsedConfigAsync(TransferConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
-
-        var appConfig = await LoadConfigAsync();
-        appConfig.LastUsed = config;
-        await SaveConfigAsync(appConfig);
+        await UpdateConfigAsync(appConfig => appConfig.LastUsed = config);
     }
 
     public async Task<TransferConfig?> LoadLastUsedConfigAsync()
@@ -87,9 +49,7 @@ public class ConfigService
 
     public async Task SaveDebugLoggingEnabledAsync(bool isEnabled)
     {
-        var appConfig = await LoadConfigAsync();
-        appConfig.DebugLoggingEnabled = isEnabled;
-        await SaveConfigAsync(appConfig);
+        await UpdateConfigAsync(appConfig => appConfig.DebugLoggingEnabled = isEnabled);
     }
 
     public async Task<bool> LoadDebugLoggingEnabledAsync()
@@ -107,19 +67,18 @@ public class ConfigService
             throw new ArgumentException("Preset name cannot be empty.", nameof(presetName));
         }
 
-        var appConfig = await LoadConfigAsync();
-
-        // Remove existing preset with same name
-        appConfig.Presets.RemoveAll(p => p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase));
-
-        // Add new preset
-        appConfig.Presets.Add(new TransferPreset
+        await UpdateConfigAsync(appConfig =>
         {
-            Name = presetName,
-            Config = config
-        });
+            // Remove existing preset with same name
+            appConfig.Presets.RemoveAll(p => p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase));
 
-        await SaveConfigAsync(appConfig);
+            // Add new preset
+            appConfig.Presets.Add(new TransferPreset
+            {
+                Name = presetName,
+                Config = config
+            });
+        });
     }
 
     public async Task<List<TransferPreset>> LoadPresetsAsync()
@@ -135,10 +94,71 @@ public class ConfigService
             throw new ArgumentException("Preset name cannot be empty.", nameof(presetName));
         }
 
-        var appConfig = await LoadConfigAsync();
-        appConfig.Presets.RemoveAll(p => p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase));
-        await SaveConfigAsync(appConfig);
+        await UpdateConfigAsync(appConfig =>
+            appConfig.Presets.RemoveAll(p => p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase)));
     }
 
     public string GetConfigFilePath() => _configFilePath;
+
+    private async Task<AppConfig> LoadConfigAsync()
+    {
+        await _fileLock.WaitAsync();
+        try
+        {
+            return await ReadFileAsync();
+        }
+        finally
+        {
+            _fileLock.Release();
+        }
+    }
+
+    private async Task UpdateConfigAsync(Action<AppConfig> change)
+    {
+        await _fileLock.WaitAsync();
+        try
+        {
+            var config = await ReadFileAsync();
+            change(config);
+            await WriteFileAsync(config);
+        }
+        finally
+        {
+            _fileLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Reads the configuration. A file that cannot be read is never treated as an empty configuration,
+    /// because the next save would then overwrite all presets.
+    /// </summary>
+    private async Task<AppConfig> ReadFileAsync()
+    {
+        if (!File.Exists(_configFilePath))
+        {
+            return new AppConfig();
+        }
+
+        var json = await File.ReadAllTextAsync(_configFilePath);
+        try
+        {
+            return JsonSerializer.Deserialize<AppConfig>(json, _jsonOptions) ?? new AppConfig();
+        }
+        catch (JsonException ex)
+        {
+            var damagedFilePath = Path.ChangeExtension(_configFilePath, $".damaged-{DateTime.Now:yyyyMMdd-HHmmssfff}.json");
+            File.Move(_configFilePath, damagedFilePath);
+            throw new InvalidDataException(
+                $"The configuration file is damaged. It is kept as '{damagedFilePath}'; the app continues with an empty configuration.",
+                ex);
+        }
+    }
+
+    /// <summary>Writes to a temporary file first, so an interrupted save cannot damage the existing file.</summary>
+    private async Task WriteFileAsync(AppConfig config)
+    {
+        var temporaryFilePath = _configFilePath + ".tmp";
+        await File.WriteAllTextAsync(temporaryFilePath, JsonSerializer.Serialize(config, _jsonOptions));
+        File.Move(temporaryFilePath, _configFilePath, overwrite: true);
+    }
 }

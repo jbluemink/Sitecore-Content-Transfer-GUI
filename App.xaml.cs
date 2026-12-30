@@ -1,4 +1,7 @@
-﻿using Microsoft.UI.Xaml;
+﻿using System;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using SitecoreContentTransfer.Services;
 using SitecoreContentTransfer.ViewModels;
 
@@ -29,10 +32,26 @@ public partial class App : Application
             configService,
             transferApiClient,
             sourceConnectionViewModel,
-            targetConnectionViewModel);
+            targetConnectionViewModel,
+            ConfirmAsync);
 
         // Create and activate main window
         MainWindow = new MainWindow(mainViewModel);
         MainWindow.Activate();
+    }
+
+    private static async Task<bool> ConfirmAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = MainWindow!.Content.XamlRoot,
+            Title = title,
+            Content = message,
+            PrimaryButtonText = "Yes",
+            CloseButtonText = "No",
+            DefaultButton = ContentDialogButton.Close
+        };
+
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 }

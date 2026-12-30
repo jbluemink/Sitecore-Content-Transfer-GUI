@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -13,6 +14,9 @@ namespace SitecoreContentTransfer.Services;
 
 public class ContentTransferApiClient
 {
+    private const string TransfersPath = "/sitecore/api/content/transfer/v1/transfers";
+    private const string ItemsTransferPath = "/sitecore/shell/api/v3/ItemsTransfer";
+
     private static readonly TimeSpan PollTransferStatusInterval = TimeSpan.FromSeconds(10);
     private const int PollTransferStatusMaxAttempts = 180;
     private static readonly TimeSpan PollBlobStateInterval = TimeSpan.FromSeconds(5);
@@ -20,16 +24,26 @@ public class ContentTransferApiClient
     private static readonly TimeSpan PollItemTransferInterval = TimeSpan.FromSeconds(5);
     private const int PollItemTransferMaxAttempts = 36000;
 
+    // How long status requests may keep failing, without a single valid answer, before the transfer is given up.
+    private static readonly TimeSpan MaxPollFailureTime = TimeSpan.FromMinutes(30);
+
     private readonly HttpClient _httpClient;
     private readonly TokenService _tokenService;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
-    public ContentTransferApiClient(TokenService tokenService)
+    /// <param name="httpClient">Replaces the default client in tests.</param>
+    /// <param name="delay">Replaces the waiting time between status requests in tests.</param>
+    public ContentTransferApiClient(
+        TokenService tokenService,
+        HttpClient? httpClient = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         _tokenService = tokenService;
-        _httpClient = new HttpClient
+        _httpClient = httpClient ?? new HttpClient
         {
             Timeout = TimeSpan.FromMinutes(30)
         };
+        _delay = delay ?? Task.Delay;
     }
 
     public async Task<TransferResult> StartTransferAsync(
@@ -42,43 +56,14 @@ public class ContentTransferApiClient
 
         try
         {
-            progress?.Report("Getting source access token...");
-            var sourceToken = await _tokenService.GetTokenFromConnectionConfigAsync(config.Source, cancellationToken);
+            var source = new SitecoreApiSession("source", config.Source, _tokenService, _httpClient, progress);
+            await source.ConnectAsync(cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(sourceToken))
-            {
-                return new TransferResult
-                {
-                    Success = false,
-                    ErrorMessage = "Failed to get source access token."
-                };
-            }
+            var target = new SitecoreApiSession("target", config.Target, _tokenService, _httpClient, progress);
+            await target.ConnectAsync(cancellationToken);
 
-            progress?.Report("Getting target access token...");
-            var targetToken = await _tokenService.GetTokenFromConnectionConfigAsync(config.Target, cancellationToken);
-
-            if (string.IsNullOrWhiteSpace(targetToken))
-            {
-                return new TransferResult
-                {
-                    Success = false,
-                    ErrorMessage = "Failed to get target access token."
-                };
-            }
-
-            // Determine hostnames
-            var sourceHostname = !string.IsNullOrWhiteSpace(config.Source.Hostname)
-                ? config.Source.Hostname
-                : Login.JwtTokenHelper.GetInstanceUrlFromJwt(sourceToken);
-
-            var targetHostname = !string.IsNullOrWhiteSpace(config.Target.Hostname)
-                ? config.Target.Hostname
-                : (!string.IsNullOrWhiteSpace(targetToken)
-                    ? Login.JwtTokenHelper.GetInstanceUrlFromJwt(targetToken)
-                    : string.Empty);
-
-            progress?.Report($"Source: {sourceHostname}");
-            progress?.Report($"Target: {targetHostname}");
+            progress?.Report($"Source: {source.BaseUrl}");
+            progress?.Report($"Target: {target.BaseUrl}");
 
             var transferId = Guid.NewGuid().ToString("D");
 
@@ -97,50 +82,24 @@ public class ContentTransferApiClient
                 },
                 TransferId = transferId
             };
+            var transferRequestJson = JsonSerializer.Serialize(transferRequest);
 
             progress?.Report("Starting content transfer...");
 
-            // POST to content transfer API
-            var transferEndpoint = $"{sourceHostname?.TrimEnd('/')}/sitecore/api/content/transfer/v1/transfers";
-
             if (enableDebugLogging)
             {
-                var requestPreview = new
-                {
-                    Configuration = new
-                    {
-                        Database = config.Database,
-                        DataTrees = config.Items.Select(item => new
-                        {
-                            ItemPath = item.Path,
-                            Scope = item.Mode.ToString(),
-                            MergeStrategy = config.MergeStrategy.ToString()
-                        }).ToArray()
-                    },
-                    TransferId = transferId,
-                    SourceEndpoint = sourceHostname?.TrimEnd('/'),
-                    TargetEndpoint = targetHostname?.TrimEnd('/'),
-                    SourceAccessToken = "***",
-                    TargetAccessToken = "***"
-                };
-
-                progress?.Report($"[DEBUG] Transfer endpoint: {transferEndpoint}");
-                progress?.Report($"[DEBUG] Source token: {MaskToken(sourceToken)}");
-                progress?.Report($"[DEBUG] Target token: {MaskToken(targetToken)}");
-                progress?.Report($"[DEBUG] Request payload: {JsonSerializer.Serialize(requestPreview)}");
+                progress?.Report($"[DEBUG] Transfer endpoint: {source.BaseUrl}{TransfersPath}");
+                progress?.Report($"[DEBUG] Source token: {MaskToken(source.AccessToken)}");
+                progress?.Report($"[DEBUG] Target token: {MaskToken(target.AccessToken)}");
+                progress?.Report($"[DEBUG] Request payload: {transferRequestJson}");
             }
 
-            var request = new HttpRequestMessage(HttpMethod.Post, transferEndpoint)
-            {
-                Content = new StringContent(
-                    JsonSerializer.Serialize(transferRequest),
-                    Encoding.UTF8,
-                    "application/json")
-            };
-
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", sourceToken);
-
-            var response = await _httpClient.SendAsync(request, cancellationToken);
+            // POST to content transfer API
+            using var response = await source.SendAsync(
+                HttpMethod.Post,
+                TransfersPath,
+                () => new StringContent(transferRequestJson, Encoding.UTF8, "application/json"),
+                cancellationToken);
             var responseContent = await response.Content.ReadAsStringAsync(cancellationToken);
 
             if (!response.IsSuccessStatusCode)
@@ -165,9 +124,8 @@ public class ContentTransferApiClient
             progress?.Report($"Transfer response: {responseContent}");
             progress?.Report($"Transfer started with ID: {transferId}");
 
-            var finalStatus = await PollTransferStatusAsync(
-                sourceHostname,
-                sourceToken,
+            var finalStatus = await WaitForTransferStatusAsync(
+                source,
                 transferId,
                 progress,
                 enableDebugLogging,
@@ -201,16 +159,14 @@ public class ContentTransferApiClient
                 for (var chunkId = 0; chunkId < chunkSet.ChunkCount; chunkId++)
                 {
                     var chunk = await GetChunkAsync(
-                        sourceHostname,
-                        sourceToken,
+                        source,
                         transferId,
                         chunkSet.ChunkSetId,
                         chunkId,
                         cancellationToken);
 
                     await SaveChunkAsync(
-                        targetHostname,
-                        targetToken,
+                        target,
                         transferId,
                         chunkSet.ChunkSetId,
                         chunkId,
@@ -219,8 +175,7 @@ public class ContentTransferApiClient
                 }
 
                 var completion = await CompleteChunkSetAsync(
-                    targetHostname,
-                    targetToken,
+                    target,
                     transferId,
                     chunkSet.ChunkSetId,
                     cancellationToken);
@@ -241,20 +196,18 @@ public class ContentTransferApiClient
             foreach (var sourceName in importedSources)
             {
                 progress?.Report($"Waiting for destination blob source '{sourceName}'...");
-                await WaitForBlobUploadedAsync(targetHostname, targetToken, sourceName, progress, enableDebugLogging, cancellationToken);
+                await WaitForBlobUploadedAsync(target, sourceName, progress, enableDebugLogging, cancellationToken);
 
                 progress?.Report($"Starting destination item transfer for '{sourceName}'...");
                 var startedSourceName = await StartDestinationItemTransferAsync(
-                    targetHostname,
-                    targetToken,
+                    target,
                     config.Database,
                     sourceName,
                     cancellationToken);
 
                 progress?.Report($"Waiting for destination item transfer completion for '{startedSourceName}'...");
                 await WaitForItemTransferFinishedAsync(
-                    targetHostname,
-                    targetToken,
+                    target,
                     startedSourceName,
                     progress,
                     enableDebugLogging,
@@ -284,92 +237,55 @@ public class ContentTransferApiClient
         }
     }
 
-    private async Task<ContentTransferStatusSnapshot> PollTransferStatusAsync(
-        string? hostname,
-        string token,
+    private async Task<ContentTransferStatusSnapshot> WaitForTransferStatusAsync(
+        SitecoreApiSession source,
         string transferId,
         IProgress<string>? progress,
         bool enableDebugLogging,
         CancellationToken cancellationToken)
     {
-        var statusEndpoint = $"{hostname?.TrimEnd('/')}/sitecore/api/content/transfer/v1/transfers/{transferId}/status";
-        var maxAttempts = PollTransferStatusMaxAttempts;
-        var pollInterval = PollTransferStatusInterval;
+        var snapshot = new ContentTransferStatusSnapshot();
 
-        if (enableDebugLogging)
-        {
-            progress?.Report($"[DEBUG] Status endpoint: {statusEndpoint}");
-        }
-
-        for (int attempt = 0; attempt < maxAttempts; attempt++)
-        {
-            try
+        await PollAsync(
+            source,
+            $"{TransfersPath}/{transferId}/status",
+            "Transfer status",
+            PollTransferStatusInterval,
+            PollTransferStatusMaxAttempts,
+            body =>
             {
-                await Task.Delay(pollInterval, cancellationToken);
-
-                var request = new HttpRequestMessage(HttpMethod.Get, statusEndpoint);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
-                var response = await _httpClient.SendAsync(request, cancellationToken);
-                var statusContent = await response.Content.ReadAsStringAsync(cancellationToken);
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    if (enableDebugLogging)
-                    {
-                        progress?.Report($"[DEBUG] Status polling failed: {(int)response.StatusCode} {response.ReasonPhrase}");
-                        progress?.Report($"[DEBUG] Status response body: {SafeSnippet(statusContent)}");
-                    }
-
-                    continue;
-                }
-
-                var snapshot = ParseContentTransferStatusSnapshot(statusContent);
+                snapshot = ParseContentTransferStatusSnapshot(body);
 
                 if (enableDebugLogging)
                 {
-                    progress?.Report($"[DEBUG] Status response body: {SafeSnippet(statusContent)}");
+                    progress?.Report($"[DEBUG] Status response body: {SafeSnippet(body)}");
                 }
 
                 progress?.Report($"Status: {snapshot.State} - {snapshot.Message}");
 
-                if (string.Equals(snapshot.State, "Completed", StringComparison.OrdinalIgnoreCase)
+                return string.Equals(snapshot.State, "Completed", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(snapshot.State, "Failed", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(snapshot.State, "NotFound", StringComparison.OrdinalIgnoreCase))
-                {
-                    return snapshot;
-                }
-            }
-            catch (Exception ex)
-            {
-                progress?.Report($"Status check error: {ex.Message}");
-                if (enableDebugLogging)
-                {
-                    progress?.Report($"[DEBUG] Status check exception: {ex}");
-                }
-            }
-        }
+                    || string.Equals(snapshot.State, "NotFound", StringComparison.OrdinalIgnoreCase);
+            },
+            progress,
+            enableDebugLogging,
+            cancellationToken);
 
-        return new ContentTransferStatusSnapshot
-        {
-            State = "TimedOut",
-            Message = "Transfer status polling timed out."
-        };
+        return snapshot;
     }
 
-    private async Task<ContentTransferChunkSnapshot> GetChunkAsync(
-        string? sourceHostname,
-        string sourceToken,
+    private static async Task<ContentTransferChunkSnapshot> GetChunkAsync(
+        SitecoreApiSession source,
         string transferId,
         Guid chunkSetId,
         int chunkId,
         CancellationToken cancellationToken)
     {
-        var endpoint = $"{sourceHostname?.TrimEnd('/')}/sitecore/api/content/transfer/v1/transfers/{transferId}/chunksets/{chunkSetId:D}/chunks/{chunkId}";
-        var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", sourceToken);
-
-        var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await source.SendAsync(
+            HttpMethod.Get,
+            $"{TransfersPath}/{transferId}/chunksets/{chunkSetId:D}/chunks/{chunkId}",
+            createContent: null,
+            cancellationToken);
         var data = await response.Content.ReadAsByteArrayAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
@@ -389,28 +305,28 @@ public class ContentTransferApiClient
         };
     }
 
-    private async Task SaveChunkAsync(
-        string? targetHostname,
-        string targetToken,
+    private static async Task SaveChunkAsync(
+        SitecoreApiSession target,
         string transferId,
         Guid chunkSetId,
         int chunkId,
         ContentTransferChunkSnapshot chunk,
         CancellationToken cancellationToken)
     {
-        var endpoint = $"{targetHostname?.TrimEnd('/')}/sitecore/api/content/transfer/v1/transfers/{transferId}/chunksets/{chunkSetId:D}/chunks/{chunkId}?isMedia={chunk.IsMedia.ToString().ToLowerInvariant()}";
-        var request = new HttpRequestMessage(HttpMethod.Put, endpoint)
-        {
-            Content = new ByteArrayContent(chunk.Data)
-        };
+        using var response = await target.SendAsync(
+            HttpMethod.Put,
+            $"{TransfersPath}/{transferId}/chunksets/{chunkSetId:D}/chunks/{chunkId}?isMedia={chunk.IsMedia.ToString().ToLowerInvariant()}",
+            () =>
+            {
+                var content = new ByteArrayContent(chunk.Data);
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                return content;
+            },
+            cancellationToken);
 
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", targetToken);
-
-        var response = await _httpClient.SendAsync(request, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
             var detail = $"Save chunk failed: {(int)response.StatusCode} ({response.ReasonPhrase}) - {SafeSnippet(body)}";
             if (body.Contains("Azure Blob Storage container name is invalid", StringComparison.OrdinalIgnoreCase))
             {
@@ -421,18 +337,17 @@ public class ContentTransferApiClient
         }
     }
 
-    private async Task<DestinationChunkCompletionResponse> CompleteChunkSetAsync(
-        string? targetHostname,
-        string targetToken,
+    private static async Task<DestinationChunkCompletionResponse> CompleteChunkSetAsync(
+        SitecoreApiSession target,
         string transferId,
         Guid chunkSetId,
         CancellationToken cancellationToken)
     {
-        var endpoint = $"{targetHostname?.TrimEnd('/')}/sitecore/api/content/transfer/v1/transfers/{transferId}/chunksets/{chunkSetId:D}/complete";
-        var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", targetToken);
-
-        var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await target.SendAsync(
+            HttpMethod.Post,
+            $"{TransfersPath}/{transferId}/chunksets/{chunkSetId:D}/complete",
+            createContent: null,
+            cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
@@ -449,69 +364,52 @@ public class ContentTransferApiClient
     }
 
     private async Task WaitForBlobUploadedAsync(
-        string? targetHostname,
-        string targetToken,
+        SitecoreApiSession target,
         string blobName,
         IProgress<string>? progress,
         bool enableDebugLogging,
         CancellationToken cancellationToken)
     {
-        var endpoint = $"{targetHostname?.TrimEnd('/')}/sitecore/shell/api/v3/ItemsTransfer/sources/blobs/{Uri.EscapeDataString(blobName)}";
-
-        for (var attempt = 1; attempt <= PollBlobStateMaxAttempts; attempt++)
-        {
-            await Task.Delay(PollBlobStateInterval, cancellationToken);
-
-            var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", targetToken);
-
-            var response = await _httpClient.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
+        await PollAsync(
+            target,
+            $"{ItemsTransferPath}/sources/blobs/{Uri.EscapeDataString(blobName)}",
+            $"Blob source '{blobName}'",
+            PollBlobStateInterval,
+            PollBlobStateMaxAttempts,
+            body =>
             {
-                if (enableDebugLogging)
+                var blobState = ParseBlobDetails(body);
+                progress?.Report($"Blob state: {blobState.BlobState}");
+
+                if (string.Equals(blobState.BlobState, "Error", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(blobState.BlobState, "TransferredWithErrors", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(blobState.BlobState, "Discarded", StringComparison.OrdinalIgnoreCase))
                 {
-                    progress?.Report($"[DEBUG] Blob state poll failed: {(int)response.StatusCode} ({response.ReasonPhrase}) - {SafeSnippet(body)}");
+                    throw new InvalidOperationException($"Blob source '{blobName}' ended in state '{blobState.BlobState}'. Error: {blobState.Error}");
                 }
 
-                continue;
-            }
-
-            var blobState = ParseBlobDetails(body);
-            progress?.Report($"Blob state: {blobState.BlobState}");
-
-            if (string.Equals(blobState.BlobState, "Uploaded", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            if (string.Equals(blobState.BlobState, "Error", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(blobState.BlobState, "TransferredWithErrors", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(blobState.BlobState, "Discarded", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"Blob source '{blobName}' ended in state '{blobState.BlobState}'. Error: {blobState.Error}");
-            }
-        }
-
-        throw new TimeoutException($"Blob source '{blobName}' did not become Uploaded in time.");
+                return string.Equals(blobState.BlobState, "Uploaded", StringComparison.OrdinalIgnoreCase);
+            },
+            progress,
+            enableDebugLogging,
+            cancellationToken);
     }
 
-    private async Task<string> StartDestinationItemTransferAsync(
-        string? targetHostname,
-        string targetToken,
+    private static async Task<string> StartDestinationItemTransferAsync(
+        SitecoreApiSession target,
         string database,
         string blobName,
         CancellationToken cancellationToken)
     {
-        var endpoint = $"{targetHostname?.TrimEnd('/')}/sitecore/shell/api/v3/ItemsTransfer/transfers/databases/{Uri.EscapeDataString(database)}/sources?blobName={Uri.EscapeDataString(blobName)}";
-        var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", targetToken);
+        using var response = await target.SendAsync(
+            HttpMethod.Post,
+            $"{ItemsTransferPath}/transfers/databases/{Uri.EscapeDataString(database)}/sources?blobName={Uri.EscapeDataString(blobName)}",
+            createContent: null,
+            cancellationToken);
 
-        var response = await _httpClient.SendAsync(request, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
             throw new InvalidOperationException($"Start item transfer failed: {(int)response.StatusCode} ({response.ReasonPhrase}) - {SafeSnippet(body)}");
         }
 
@@ -521,61 +419,135 @@ public class ContentTransferApiClient
     }
 
     private async Task WaitForItemTransferFinishedAsync(
-        string? targetHostname,
-        string targetToken,
+        SitecoreApiSession target,
         string sourceName,
         IProgress<string>? progress,
         bool enableDebugLogging,
         CancellationToken cancellationToken)
     {
-        var endpoint = $"{targetHostname?.TrimEnd('/')}/sitecore/shell/api/v3/ItemsTransfer/transfers?page=1&pageSize=50";
+        var answersWithoutTransfer = 0;
 
-        for (var attempt = 1; attempt <= PollItemTransferMaxAttempts; attempt++)
-        {
-            await Task.Delay(PollItemTransferInterval, cancellationToken);
-
-            var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", targetToken);
-
-            var response = await _httpClient.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
+        await PollAsync(
+            target,
+            $"{ItemsTransferPath}/transfers?page=1&pageSize=50",
+            $"Destination item transfer '{sourceName}'",
+            PollItemTransferInterval,
+            PollItemTransferMaxAttempts,
+            body =>
             {
-                if (enableDebugLogging)
+                var transfer = ParseItemTransferBySourceName(body, sourceName);
+                if (transfer == null)
                 {
-                    progress?.Report($"[DEBUG] Item transfer status poll failed: {(int)response.StatusCode} ({response.ReasonPhrase}) - {SafeSnippet(body)}");
+                    // Tell it once a minute, so that waiting does not look like hanging.
+                    if (++answersWithoutTransfer % 12 == 0)
+                    {
+                        progress?.Report($"Still waiting: '{sourceName}' is not in the target's list of item transfers yet.");
+                    }
+
+                    return false;
                 }
 
-                continue;
+                progress?.Report($"Destination item transfer state: {transfer.TransferState}");
+
+                if (enableDebugLogging && string.Equals(transfer.TransferState, "Unknown", StringComparison.OrdinalIgnoreCase))
+                {
+                    progress?.Report($"[DEBUG] Item transfer poll body: {SafeSnippet(body)}");
+                }
+
+                if (string.Equals(transfer.TransferState, "Failed", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(transfer.TransferState, "Discarded", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Destination item transfer failed with state '{transfer.TransferState}'.");
+                }
+
+                return string.Equals(transfer.TransferState, "Finished", StringComparison.OrdinalIgnoreCase);
+            },
+            progress,
+            enableDebugLogging,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Repeats a status request until <paramref name="isFinished"/> accepts the answer. A busy CM regularly
+    /// answers with an error, so failed requests are repeated. But a rejected login, or a long period
+    /// without any valid answer, ends the transfer: waiting on would only look like a transfer that is running.
+    /// </summary>
+    private async Task PollAsync(
+        SitecoreApiSession session,
+        string path,
+        string subject,
+        TimeSpan interval,
+        int maxAttempts,
+        Func<string, bool> isFinished,
+        IProgress<string>? progress,
+        bool enableDebugLogging,
+        CancellationToken cancellationToken)
+    {
+        if (enableDebugLogging)
+        {
+            progress?.Report($"[DEBUG] Status endpoint: {session.BaseUrl}{path}");
+        }
+
+        var failingFor = TimeSpan.Zero;
+
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            await _delay(interval, cancellationToken);
+
+            string failure;
+            try
+            {
+                using var response = await session.SendAsync(HttpMethod.Get, path, createContent: null, cancellationToken);
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+
+                if (response.IsSuccessStatusCode)
+                {
+                    if (isFinished(body))
+                    {
+                        return;
+                    }
+
+                    failingFor = TimeSpan.Zero;
+                    continue;
+                }
+
+                failure = $"{(int)response.StatusCode} ({response.ReasonPhrase}) - {SafeSnippet(body)}";
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    throw new InvalidOperationException($"{subject}: no access. {failure}");
+                }
+            }
+            catch (Exception ex) when (IsTemporaryFailure(ex))
+            {
+                failure = ex.Message;
             }
 
-            var transfer = ParseItemTransferBySourceName(body, sourceName);
-            if (transfer == null)
+            if (enableDebugLogging)
             {
-                continue;
+                progress?.Report($"[DEBUG] {subject}: status request failed: {failure}");
             }
 
-            progress?.Report($"Destination item transfer state: {transfer.TransferState}");
-
-            if (enableDebugLogging && string.Equals(transfer.TransferState, "Unknown", StringComparison.OrdinalIgnoreCase))
+            failingFor += interval;
+            if (failingFor >= MaxPollFailureTime)
             {
-                progress?.Report($"[DEBUG] Item transfer poll body (attempt {attempt}/{PollItemTransferMaxAttempts}): {SafeSnippet(body)}");
+                throw new TimeoutException($"{subject}: no valid answer for {MaxPollFailureTime.TotalMinutes:0} minutes. Last answer: {failure}");
             }
 
-            if (string.Equals(transfer.TransferState, "Finished", StringComparison.OrdinalIgnoreCase))
+            if (failingFor.Ticks % TimeSpan.TicksPerMinute == 0)
             {
-                return;
-            }
-
-            if (string.Equals(transfer.TransferState, "Failed", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(transfer.TransferState, "Discarded", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"Destination item transfer failed with state '{transfer.TransferState}'.");
+                progress?.Report($"{subject}: no valid answer for {failingFor.TotalMinutes:0} min, still trying. Last answer: {failure}");
             }
         }
 
-        throw new TimeoutException($"Destination item transfer for '{sourceName}' did not finish in time.");
+        throw new TimeoutException($"{subject} did not finish in time.");
+    }
+
+    /// <summary>Network trouble, a request that timed out, or an answer that is not JSON (such as a maintenance page).</summary>
+    private static bool IsTemporaryFailure(Exception exception)
+    {
+        return exception is HttpRequestException or JsonException or TaskCanceledException { InnerException: TimeoutException }
+            || exception.InnerException is HttpRequestException;
     }
 
     private static BlobDetailsSnapshot ParseBlobDetails(string body)

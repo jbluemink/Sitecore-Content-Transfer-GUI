@@ -14,9 +14,10 @@ public class TokenService
 {
     private readonly HttpClient _httpClient;
 
-    public TokenService()
+    /// <param name="httpClient">Replaces the default client in tests.</param>
+    public TokenService(HttpClient? httpClient = null)
     {
-        _httpClient = new HttpClient();
+        _httpClient = httpClient ?? new HttpClient();
     }
 
     public async Task<OAuthTokenResponse?> GetTokenFromClientCredentialsAsync(
